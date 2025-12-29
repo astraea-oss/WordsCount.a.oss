@@ -16,7 +16,7 @@ interface StatusBarEntry {
 	icon?: string;
 	type: 'count';
 	range: 'session' | 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year' | 'total' | 'last24h' | 'last7d' | 'last30d' | 'last90d' | 'last365d';
-	displayType: 'activeAverage' | 'total' | 'pace';
+	displayType: 'activeAverage' | 'total' | 'pace' | 'note' | 'vault';
 	averageInterval?: 'session' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
 	order: number;
 }
@@ -67,6 +67,8 @@ export default class EffortCounterPlugin extends Plugin {
 	computedCache: Map<string, { value: number; timestamp: number }> = new Map();
 	lastContentMap: Map<string, string> = new Map();
 	tooltipElement: HTMLElement | null = null;
+	vaultWordCountCache: { count: number; timestamp: number; fileCount: number } | null = null;
+	noteWordCountCache: Map<string, { count: number; timestamp: number }> = new Map();
 
 	async onload() {
 		// Inject CSS styles
@@ -86,10 +88,57 @@ export default class EffortCounterPlugin extends Plugin {
 		// Setup status bar
 		this.setupStatusBar();
 
+		// Initialize baseline word counts for all open files
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (leaf.view instanceof MarkdownView) {
+				const editor = leaf.view.editor;
+				const filePath = leaf.view.file?.path || 'unknown';
+				const content = editor.getValue();
+				this.lastContentMap.set(filePath, content);
+			}
+		});
+
 		// Register editor change handler
 		this.registerEvent(
 			this.app.workspace.on('editor-change', (editor: Editor, view: MarkdownView) => {
 				this.handleEditorChange(editor, view);
+			})
+		);
+		
+		// Register file open handler to initialize baseline
+		this.registerEvent(
+			this.app.workspace.on('file-open', (file) => {
+				if (file) {
+					const leaf = this.app.workspace.getActiveViewOfType(MarkdownView);
+					if (leaf) {
+						const editor = leaf.editor;
+						const filePath = file.path;
+						const content = editor.getValue();
+						this.lastContentMap.set(filePath, content);
+						
+						// Invalidate note cache when switching files
+						this.invalidateNoteCache(filePath);
+					}
+				}
+			})
+		);
+		
+		// Register vault events for cache invalidation
+		this.registerEvent(
+			this.app.vault.on('create', () => {
+				this.invalidateVaultCache();
+			})
+		);
+		
+		this.registerEvent(
+			this.app.vault.on('delete', () => {
+				this.invalidateVaultCache();
+			})
+		);
+		
+		this.registerEvent(
+			this.app.vault.on('rename', () => {
+				this.invalidateVaultCache();
 			})
 		);
 
@@ -117,9 +166,29 @@ export default class EffortCounterPlugin extends Plugin {
 		clearInterval(this.midnightCheckInterval);
 		this.flushToDatabase();
 		
+		// Clean up status bar elements
+		this.statusBarElements.forEach(el => {
+			if (el && el.parentNode) {
+				el.parentNode.removeChild(el);
+			}
+		});
+		this.statusBarElements.clear();
+		
+		if (this.activeIndicator && this.activeIndicator.parentNode) {
+			this.activeIndicator.parentNode.removeChild(this.activeIndicator);
+			this.activeIndicator = null;
+		}
+		
 		// Remove tooltip element
-		if (this.tooltipElement) {
-			this.tooltipElement.remove();
+		if (this.tooltipElement && this.tooltipElement.parentNode) {
+			this.tooltipElement.parentNode.removeChild(this.tooltipElement);
+			this.tooltipElement = null;
+		}
+		
+		// Remove injected styles
+		const styleElement = document.getElementById('effort-counter-styles');
+		if (styleElement && styleElement.parentNode) {
+			styleElement.parentNode.removeChild(styleElement);
 		}
 	}
 
@@ -193,7 +262,55 @@ export default class EffortCounterPlugin extends Plugin {
 			
 			.status-bar-entry .setting-item {
 				border-top: none;
-				padding-top: 0.5rem;
+				padding: 0.5rem 0;
+			}
+			
+			.status-bar-entry .setting-item-info {
+				display: none;
+			}
+			
+			.status-bar-entry .setting-item-control {
+				flex: 1;
+			}
+			
+			.status-bar-entry-row {
+				display: grid;
+				grid-template-columns: auto 1fr 1fr 1fr 1fr auto;
+				gap: 0.5rem;
+				align-items: center;
+				padding: 0.75rem;
+				border: 1px solid var(--background-modifier-border);
+				border-radius: 4px;
+				background-color: var(--background-secondary);
+				margin-bottom: 0.5rem;
+			}
+			
+			.status-bar-entry-row label {
+				font-size: 11px;
+				color: var(--text-muted);
+				margin-bottom: 2px;
+				display: block;
+			}
+			
+			.status-bar-entry-row .drag-handle {
+				cursor: grab;
+				opacity: 0.5;
+				font-size: 16px;
+				user-select: none;
+			}
+			
+			.status-bar-entry-row .drag-handle:hover {
+				opacity: 1;
+			}
+			
+			.status-bar-entry-row input[type="text"],
+			.status-bar-entry-row select {
+				width: 100%;
+			}
+			
+			.status-bar-entry-row .delete-btn {
+				padding: 4px 8px;
+				font-size: 12px;
 			}
 			
 			.status-bar-entry hr {
@@ -296,6 +413,10 @@ export default class EffortCounterPlugin extends Plugin {
 		
 		// Store current content for this file
 		this.lastContentMap.set(filePath, content);
+		
+		// Invalidate caches for note and vault calculations
+		this.invalidateNoteCache(filePath);
+		this.invalidateVaultCache();
 	}
 
 	countWords(text: string): number {
@@ -378,16 +499,34 @@ export default class EffortCounterPlugin extends Plugin {
 	invalidateCache() {
 		this.computedCache.clear();
 	}
+	
+	invalidateNoteCache(filePath: string) {
+		this.noteWordCountCache.delete(filePath);
+		this.invalidateCache();
+	}
+	
+	invalidateVaultCache() {
+		this.vaultWordCountCache = null;
+		this.invalidateCache();
+	}
 
 	getDateString(date: Date): string {
 		return date.toISOString().split('T')[0];
 	}
 
 	setupStatusBar() {
-		// Clear existing elements
-		this.statusBarElements.forEach(el => el.remove());
+		// Clear existing elements - properly remove from DOM
+		this.statusBarElements.forEach(el => {
+			if (el && el.parentNode) {
+				el.parentNode.removeChild(el);
+			}
+		});
 		this.statusBarElements.clear();
-		if (this.activeIndicator) this.activeIndicator.remove();
+		
+		if (this.activeIndicator && this.activeIndicator.parentNode) {
+			this.activeIndicator.parentNode.removeChild(this.activeIndicator);
+			this.activeIndicator = null;
+		}
 
 		// Add active indicator
 		if (this.settings.showActiveIndicator) {
@@ -441,6 +580,12 @@ export default class EffortCounterPlugin extends Plugin {
 	}
 
 	updateStatusBarEntry(entry: StatusBarEntry, element: HTMLElement) {
+		// For vault type, handle async computation
+		if (entry.displayType === 'vault') {
+			this.updateVaultStatusBarEntry(entry, element);
+			return;
+		}
+		
 		const value = this.computeValue(entry);
 		const formatted = value === null ? 'noData' : this.formatNumber(value);
 		
@@ -467,8 +612,49 @@ export default class EffortCounterPlugin extends Plugin {
 			this.hideTooltip();
 		});
 	}
+	
+	async updateVaultStatusBarEntry(entry: StatusBarEntry, element: HTMLElement) {
+		const icon = entry.icon ? `${entry.icon} ` : '';
+		
+		// Show loading state
+		element.setText(`${icon}${entry.title} ...`);
+		element.style.fontSize = `${this.settings.fontSize}px`;
+		element.style.color = this.settings.fontColor;
+		element.style.backgroundColor = this.settings.backgroundColor;
+		
+		// Compute vault word count asynchronously
+		const value = await this.computeVaultWordCount();
+		const formatted = this.formatNumber(value);
+		
+		element.setText(`${icon}${entry.title} ${formatted}`);
+		
+		// Add custom tooltip
+		const tooltipContent = this.generateTooltip(entry, value);
+		
+		// Remove old listeners by cloning
+		const newElement = element.cloneNode(true) as HTMLElement;
+		element.parentNode?.replaceChild(newElement, element);
+		this.statusBarElements.set(entry.id, newElement);
+		
+		newElement.addEventListener('mouseenter', (e) => {
+			this.showTooltip(newElement, tooltipContent, e as MouseEvent);
+		});
+		
+		newElement.addEventListener('mouseleave', () => {
+			this.hideTooltip();
+		});
+	}
 
 	computeValue(entry: StatusBarEntry): number | null {
+		// Handle note and vault display types separately (they ignore range)
+		if (entry.displayType === 'note') {
+			return this.computeNoteWordCount();
+		}
+		
+		if (entry.displayType === 'vault') {
+			return this.computeVaultWordCount();
+		}
+		
 		const cacheKey = `${entry.id}-${this.memoryWordCount}-${this.lastFlushTime}`;
 		const cached = this.computedCache.get(cacheKey);
 		
@@ -501,6 +687,78 @@ export default class EffortCounterPlugin extends Plugin {
 
 		this.computedCache.set(cacheKey, { value: result, timestamp: Date.now() });
 		return result;
+	}
+	
+	computeNoteWordCount(): number | null {
+		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+		if (!activeView || !activeView.file) {
+			return null;
+		}
+		
+		const filePath = activeView.file.path;
+		
+		// Check cache first (cache for 2 seconds to avoid recounting on every keystroke)
+		const cached = this.noteWordCountCache.get(filePath);
+		if (cached && Date.now() - cached.timestamp < 2000) {
+			return cached.count;
+		}
+		
+		// Count words in current note
+		const content = activeView.editor.getValue();
+		const count = this.countWords(content);
+		
+		// Cache the result
+		this.noteWordCountCache.set(filePath, {
+			count: count,
+			timestamp: Date.now()
+		});
+		
+		return count;
+	}
+	
+	async computeVaultWordCount(): Promise<number> {
+		// Check cache first (cache for 30 seconds and only recalculate if file count changed)
+		const currentFileCount = this.app.vault.getMarkdownFiles().length;
+		
+		if (this.vaultWordCountCache && 
+			Date.now() - this.vaultWordCountCache.timestamp < 30000 &&
+			this.vaultWordCountCache.fileCount === currentFileCount) {
+			return this.vaultWordCountCache.count;
+		}
+		
+		// Calculate vault word count asynchronously in chunks to avoid blocking
+		let totalWords = 0;
+		const files = this.app.vault.getMarkdownFiles();
+		
+		// Process in chunks of 50 files to avoid UI freeze
+		const chunkSize = 50;
+		for (let i = 0; i < files.length; i += chunkSize) {
+			const chunk = files.slice(i, i + chunkSize);
+			
+			// Process chunk
+			for (const file of chunk) {
+				try {
+					const content = await this.app.vault.cachedRead(file);
+					totalWords += this.countWords(content);
+				} catch (error) {
+					console.error(`Failed to read file ${file.path}:`, error);
+				}
+			}
+			
+			// Yield to UI thread every chunk
+			if (i + chunkSize < files.length) {
+				await new Promise(resolve => setTimeout(resolve, 0));
+			}
+		}
+		
+		// Cache the result
+		this.vaultWordCountCache = {
+			count: totalWords,
+			timestamp: Date.now(),
+			fileCount: currentFileCount
+		};
+		
+		return totalWords;
 	}
 
 	computeActiveAverage(data: SessionData[], entry: StatusBarEntry): number {
@@ -624,27 +882,35 @@ export default class EffortCounterPlugin extends Plugin {
 
 		const lines = [
 			`${value} words`,
-			`Range: ${entry.range}`,
 			`Display: ${entry.displayType}`
 		];
+		
+		// Add range info only for non-note/vault types
+		if (entry.displayType !== 'note' && entry.displayType !== 'vault') {
+			lines.splice(1, 0, `Range: ${entry.range}`);
+			
+			// Find highest day in range
+			const { startDate, endDate } = this.getDateRange(entry.range);
+			let highestDay = { date: '', count: 0 };
 
-		// Find highest day in range
-		const { startDate, endDate } = this.getDateRange(entry.range);
-		let highestDay = { date: '', count: 0 };
-
-		for (const [dateStr, sessions] of Object.entries(this.database)) {
-			const date = new Date(dateStr);
-			if (date >= startDate && date <= endDate) {
-				const count = sessions.reduce((sum, s) => sum + s.metrics.wordCount, 0);
-				if (count > highestDay.count) {
-					highestDay = { date: dateStr, count };
+			for (const [dateStr, sessions] of Object.entries(this.database)) {
+				const date = new Date(dateStr);
+				if (date >= startDate && date <= endDate) {
+					const count = sessions.reduce((sum, s) => sum + s.metrics.wordCount, 0);
+					if (count > highestDay.count) {
+						highestDay = { date: dateStr, count };
+					}
 				}
 			}
-		}
 
-		if (highestDay.count > 0) {
-			const [year, month, day] = highestDay.date.split('-');
-			lines.push(`Highest: ${day}-${month}-${year.slice(2)}: ${this.formatNumber(highestDay.count)}`);
+			if (highestDay.count > 0) {
+				const [year, month, day] = highestDay.date.split('-');
+				lines.push(`Highest: ${day}-${month}-${year.slice(2)}: ${this.formatNumber(highestDay.count)}`);
+			}
+		} else if (entry.displayType === 'note') {
+			lines.push('Current note');
+		} else if (entry.displayType === 'vault') {
+			lines.push('Entire vault');
 		}
 
 		return lines.join('\n');
@@ -788,87 +1054,105 @@ class EffortCounterSettingTab extends PluginSettingTab {
 		container.empty();
 
 		for (const entry of this.plugin.settings.statusBarEntries) {
-			const entryDiv = container.createDiv('status-bar-entry');
+			const entryRow = container.createDiv('status-bar-entry-row');
 			
-			new Setting(entryDiv)
-				.setName('Title')
-				.addText(text => text
-					.setValue(entry.title)
-					.onChange(async (value) => {
-						entry.title = value;
-						await this.plugin.saveSettings();
-					}));
-
-			new Setting(entryDiv)
-				.setName('Range')
-				.addDropdown(dropdown => dropdown
-					.addOptions({
-						session: 'Session',
-						hour: 'Hour',
-						day: 'Day',
-						week: 'Week',
-						month: 'Month',
-						quarter: 'Quarter',
-						year: 'Year',
-						total: 'Total',
-						last24h: 'Last 24h',
-						last7d: 'Last 7d',
-						last30d: 'Last 30d',
-						last90d: 'Last 90d',
-						last365d: 'Last 365d'
-					})
-					.setValue(entry.range)
-					.onChange(async (value: any) => {
-						entry.range = value;
-						await this.plugin.saveSettings();
-					}));
-
-			new Setting(entryDiv)
-				.setName('Display Type')
-				.addDropdown(dropdown => dropdown
-					.addOptions({
-						total: 'Total',
-						activeAverage: 'Active Average',
-						pace: 'Pace'
-					})
-					.setValue(entry.displayType)
-					.onChange(async (value: any) => {
-						entry.displayType = value;
-						await this.plugin.saveSettings();
-						this.display();
-					}));
-
-			if (entry.displayType === 'activeAverage') {
-				new Setting(entryDiv)
-					.setName('Average Interval')
-					.addDropdown(dropdown => dropdown
-						.addOptions({
-							session: 'Session',
-							minute: 'Minute',
-							hour: 'Hour',
-							day: 'Day',
-							week: 'Week',
-							month: 'Month',
-							year: 'Year'
-						})
-						.setValue(entry.averageInterval || 'day')
-						.onChange(async (value: any) => {
-							entry.averageInterval = value;
-							await this.plugin.saveSettings();
-						}));
+			// Drag handle
+			const dragHandle = entryRow.createDiv('drag-handle');
+			dragHandle.setText('☰');
+			
+			// Title field
+			const titleField = entryRow.createDiv();
+			titleField.createEl('label', { text: 'Title' });
+			const titleInput = titleField.createEl('input', { type: 'text' });
+			titleInput.value = entry.title;
+			titleInput.addEventListener('change', async () => {
+				entry.title = titleInput.value;
+				await this.plugin.saveSettings();
+			});
+			
+			// Range dropdown
+			const rangeField = entryRow.createDiv();
+			rangeField.createEl('label', { text: 'Range' });
+			const rangeSelect = rangeField.createEl('select');
+			const rangeOptions = {
+				session: 'Session',
+				hour: 'Hour',
+				day: 'Day',
+				week: 'Week',
+				month: 'Month',
+				quarter: 'Quarter',
+				year: 'Year',
+				total: 'Total',
+				last24h: 'Last 24h',
+				last7d: 'Last 7d',
+				last30d: 'Last 30d',
+				last90d: 'Last 90d',
+				last365d: 'Last 365d'
+			};
+			for (const [value, label] of Object.entries(rangeOptions)) {
+				const option = rangeSelect.createEl('option', { value, text: label });
+				if (value === entry.range) option.selected = true;
 			}
-
-			new Setting(entryDiv)
-				.addButton(button => button
-					.setButtonText('Delete')
-					.setWarning()
-					.onClick(async () => {
-						this.plugin.settings.statusBarEntries = this.plugin.settings.statusBarEntries.filter(e => e.id !== entry.id);
-						await this.plugin.saveSettings();
-						this.display();
-					}));
-
-			entryDiv.createEl('hr');
+			rangeSelect.addEventListener('change', async () => {
+				entry.range = rangeSelect.value as any;
+				await this.plugin.saveSettings();
+			});
+			
+			// Display Type dropdown
+			const displayField = entryRow.createDiv();
+			displayField.createEl('label', { text: 'Display Type' });
+			const displaySelect = displayField.createEl('select');
+			const displayOptions = {
+				total: 'Total',
+				activeAverage: 'Active Average',
+				pace: 'Pace',
+				note: 'Note',
+				vault: 'Vault'
+			};
+			for (const [value, label] of Object.entries(displayOptions)) {
+				const option = displaySelect.createEl('option', { value, text: label });
+				if (value === entry.displayType) option.selected = true;
+			}
+			displaySelect.addEventListener('change', async () => {
+				entry.displayType = displaySelect.value as any;
+				await this.plugin.saveSettings();
+				this.display();
+			});
+			
+			// Average Interval (only for activeAverage)
+			const intervalField = entryRow.createDiv();
+			if (entry.displayType === 'activeAverage') {
+				intervalField.createEl('label', { text: 'Interval' });
+				const intervalSelect = intervalField.createEl('select');
+				const intervalOptions = {
+					session: 'Session',
+					minute: 'Minute',
+					hour: 'Hour',
+					day: 'Day',
+					week: 'Week',
+					month: 'Month',
+					year: 'Year'
+				};
+				for (const [value, label] of Object.entries(intervalOptions)) {
+					const option = intervalSelect.createEl('option', { value, text: label });
+					if (value === (entry.averageInterval || 'day')) option.selected = true;
+				}
+				intervalSelect.addEventListener('change', async () => {
+					entry.averageInterval = intervalSelect.value as any;
+					await this.plugin.saveSettings();
+				});
+			}
+			
+			// Delete button
+			const deleteBtn = entryRow.createEl('button', { 
+				text: '×',
+				cls: 'delete-btn'
+			});
+			deleteBtn.addEventListener('click', async () => {
+				this.plugin.settings.statusBarEntries = this.plugin.settings.statusBarEntries.filter(e => e.id !== entry.id);
+				await this.plugin.saveSettings();
+				this.display();
+			});
 		}
 	}
 }
