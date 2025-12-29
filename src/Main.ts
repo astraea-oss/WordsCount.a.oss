@@ -18,12 +18,14 @@ interface StatusBarEntry {
 	range: 'session' | 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year' | 'total' | 'last24h' | 'last7d' | 'last30d' | 'last90d' | 'last365d';
 	displayType: 'activeAverage' | 'total' | 'pace' | 'note' | 'vault';
 	averageInterval?: 'session' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
+	titleAfterValue?: boolean;
 	order: number;
 }
 
 interface PluginSettings {
 	statusBarEntries: StatusBarEntry[];
 	fontSize: number;
+	dataFontSize: number;
 	fontColor: string;
 	backgroundColor: string;
 	showActiveIndicator: boolean;
@@ -47,6 +49,7 @@ interface DatabaseSchema {
 const DEFAULT_SETTINGS: PluginSettings = {
 	statusBarEntries: [],
 	fontSize: 14,
+	dataFontSize: 14,
 	fontColor: '#dcddde',
 	backgroundColor: 'transparent',
 	showActiveIndicator: true
@@ -69,6 +72,7 @@ export default class EffortCounterPlugin extends Plugin {
 	tooltipElement: HTMLElement | null = null;
 	vaultWordCountCache: { count: number; timestamp: number; fileCount: number } | null = null;
 	noteWordCountCache: Map<string, { count: number; timestamp: number }> = new Map();
+	selectedTextWordCount: number | null = null;
 
 	async onload() {
 		// Inject CSS styles
@@ -103,6 +107,23 @@ export default class EffortCounterPlugin extends Plugin {
 			this.app.workspace.on('editor-change', (editor: Editor, view: MarkdownView) => {
 				this.handleEditorChange(editor, view);
 			})
+		);
+		
+		// Register selection change handler
+		this.registerEvent(
+			this.app.workspace.on('editor-change', (editor: Editor, view: MarkdownView) => {
+				this.handleSelectionChange(editor, view);
+			})
+		);
+		
+		// Also listen for selection changes via active leaf change
+		this.registerInterval(
+			window.setInterval(() => {
+				const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+				if (activeView) {
+					this.handleSelectionChange(activeView.editor, activeView);
+				}
+			}, 100) // Check every 100ms for selection changes
 		);
 		
 		// Register file open handler to initialize baseline
@@ -275,7 +296,7 @@ export default class EffortCounterPlugin extends Plugin {
 			
 			.status-bar-entry-row {
 				display: grid;
-				grid-template-columns: auto 1fr 1fr 1fr 1fr auto;
+				grid-template-columns: auto 1fr 1fr 1fr 1fr auto auto;
 				gap: 0.5rem;
 				align-items: center;
 				padding: 0.75rem;
@@ -290,6 +311,11 @@ export default class EffortCounterPlugin extends Plugin {
 				color: var(--text-muted);
 				margin-bottom: 2px;
 				display: block;
+			}
+			
+			.status-bar-entry-row .field-disabled {
+				opacity: 0.4;
+				pointer-events: none;
 			}
 			
 			.status-bar-entry-row .drag-handle {
@@ -417,6 +443,25 @@ export default class EffortCounterPlugin extends Plugin {
 		// Invalidate caches for note and vault calculations
 		this.invalidateNoteCache(filePath);
 		this.invalidateVaultCache();
+	}
+	
+	handleSelectionChange(editor: Editor, view: MarkdownView) {
+		const selection = editor.getSelection();
+		
+		if (selection && selection.length > 0) {
+			// Text is selected - count words in selection
+			const wordCount = this.countWords(selection);
+			if (this.selectedTextWordCount !== wordCount) {
+				this.selectedTextWordCount = wordCount;
+				this.updateStatusBar();
+			}
+		} else {
+			// No selection - clear selected text count
+			if (this.selectedTextWordCount !== null) {
+				this.selectedTextWordCount = null;
+				this.updateStatusBar();
+			}
+		}
 	}
 
 	countWords(text: string): number {
@@ -590,9 +635,41 @@ export default class EffortCounterPlugin extends Plugin {
 		const formatted = value === null ? 'noData' : this.formatNumber(value);
 		
 		const icon = entry.icon ? `${entry.icon} ` : '';
-		element.setText(`${icon}${entry.title} ${formatted}`);
+		const title = entry.title;
 		
-		element.style.fontSize = `${this.settings.fontSize}px`;
+		// Clear element and build with styled spans
+		element.empty();
+		
+		if (entry.titleAfterValue) {
+			// Value comes before title
+			if (icon) {
+				const iconSpan = element.createSpan();
+				iconSpan.setText(icon);
+				iconSpan.style.fontSize = `${this.settings.fontSize}px`;
+			}
+			const valueSpan = element.createSpan();
+			valueSpan.setText(formatted);
+			valueSpan.style.fontSize = `${this.settings.dataFontSize}px`;
+			
+			const titleSpan = element.createSpan();
+			titleSpan.setText(title);
+			titleSpan.style.fontSize = `${this.settings.fontSize}px`;
+		} else {
+			// Title comes before value (default)
+			if (icon) {
+				const iconSpan = element.createSpan();
+				iconSpan.setText(icon);
+				iconSpan.style.fontSize = `${this.settings.fontSize}px`;
+			}
+			const titleSpan = element.createSpan();
+			titleSpan.setText(title);
+			titleSpan.style.fontSize = `${this.settings.fontSize}px`;
+			
+			const valueSpan = element.createSpan();
+			valueSpan.setText(formatted);
+			valueSpan.style.fontSize = `${this.settings.dataFontSize}px`;
+		}
+		
 		element.style.color = this.settings.fontColor;
 		element.style.backgroundColor = this.settings.backgroundColor;
 
@@ -615,10 +692,39 @@ export default class EffortCounterPlugin extends Plugin {
 	
 	async updateVaultStatusBarEntry(entry: StatusBarEntry, element: HTMLElement) {
 		const icon = entry.icon ? `${entry.icon} ` : '';
+		const title = entry.title;
 		
 		// Show loading state
-		element.setText(`${icon}${entry.title} ...`);
-		element.style.fontSize = `${this.settings.fontSize}px`;
+		element.empty();
+		
+		if (entry.titleAfterValue) {
+			if (icon) {
+				const iconSpan = element.createSpan();
+				iconSpan.setText(icon);
+				iconSpan.style.fontSize = `${this.settings.fontSize}px`;
+			}
+			const loadingSpan = element.createSpan();
+			loadingSpan.setText('...');
+			loadingSpan.style.fontSize = `${this.settings.dataFontSize}px`;
+			
+			const titleSpan = element.createSpan();
+			titleSpan.setText(title);
+			titleSpan.style.fontSize = `${this.settings.fontSize}px`;
+		} else {
+			if (icon) {
+				const iconSpan = element.createSpan();
+				iconSpan.setText(icon);
+				iconSpan.style.fontSize = `${this.settings.fontSize}px`;
+			}
+			const titleSpan = element.createSpan();
+			titleSpan.setText(title);
+			titleSpan.style.fontSize = `${this.settings.fontSize}px`;
+			
+			const loadingSpan = element.createSpan();
+			loadingSpan.setText('...');
+			loadingSpan.style.fontSize = `${this.settings.dataFontSize}px`;
+		}
+		
 		element.style.color = this.settings.fontColor;
 		element.style.backgroundColor = this.settings.backgroundColor;
 		
@@ -626,7 +732,36 @@ export default class EffortCounterPlugin extends Plugin {
 		const value = await this.computeVaultWordCount();
 		const formatted = this.formatNumber(value);
 		
-		element.setText(`${icon}${entry.title} ${formatted}`);
+		// Update with actual value
+		element.empty();
+		
+		if (entry.titleAfterValue) {
+			if (icon) {
+				const iconSpan = element.createSpan();
+				iconSpan.setText(icon);
+				iconSpan.style.fontSize = `${this.settings.fontSize}px`;
+			}
+			const valueSpan = element.createSpan();
+			valueSpan.setText(formatted);
+			valueSpan.style.fontSize = `${this.settings.dataFontSize}px`;
+			
+			const titleSpan = element.createSpan();
+			titleSpan.setText(title);
+			titleSpan.style.fontSize = `${this.settings.fontSize}px`;
+		} else {
+			if (icon) {
+				const iconSpan = element.createSpan();
+				iconSpan.setText(icon);
+				iconSpan.style.fontSize = `${this.settings.fontSize}px`;
+			}
+			const titleSpan = element.createSpan();
+			titleSpan.setText(title);
+			titleSpan.style.fontSize = `${this.settings.fontSize}px`;
+			
+			const valueSpan = element.createSpan();
+			valueSpan.setText(formatted);
+			valueSpan.style.fontSize = `${this.settings.dataFontSize}px`;
+		}
 		
 		// Add custom tooltip
 		const tooltipContent = this.generateTooltip(entry, value);
@@ -690,6 +825,11 @@ export default class EffortCounterPlugin extends Plugin {
 	}
 	
 	computeNoteWordCount(): number | null {
+		// If text is selected, show selected text word count instead
+		if (this.selectedTextWordCount !== null) {
+			return this.selectedTextWordCount;
+		}
+		
 		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
 		if (!activeView || !activeView.file) {
 			return null;
@@ -908,7 +1048,11 @@ export default class EffortCounterPlugin extends Plugin {
 				lines.push(`Highest: ${day}-${month}-${year.slice(2)}: ${this.formatNumber(highestDay.count)}`);
 			}
 		} else if (entry.displayType === 'note') {
-			lines.push('Current note');
+			if (this.selectedTextWordCount !== null) {
+				lines.push('Selected text');
+			} else {
+				lines.push('Current note');
+			}
 		} else if (entry.displayType === 'vault') {
 			lines.push('Entire vault');
 		}
@@ -984,13 +1128,24 @@ class EffortCounterSettingTab extends PluginSettingTab {
 
 		// Appearance settings
 		new Setting(containerEl)
-			.setName('Font Size')
-			.setDesc('Status bar font size in pixels')
+			.setName('Title Font Size')
+			.setDesc('Status bar title/label font size in pixels')
 			.addText(text => text
 				.setPlaceholder('14')
 				.setValue(String(this.plugin.settings.fontSize))
 				.onChange(async (value) => {
 					this.plugin.settings.fontSize = parseInt(value) || 14;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('Data Font Size')
+			.setDesc('Status bar data/number font size in pixels')
+			.addText(text => text
+				.setPlaceholder('14')
+				.setValue(String(this.plugin.settings.dataFontSize))
+				.onChange(async (value) => {
+					this.plugin.settings.dataFontSize = parseInt(value) || 14;
 					await this.plugin.saveSettings();
 				}));
 
@@ -1072,8 +1227,13 @@ class EffortCounterSettingTab extends PluginSettingTab {
 			
 			// Range dropdown
 			const rangeField = entryRow.createDiv();
+			const isRangeDisabled = entry.displayType === 'note' || entry.displayType === 'vault';
+			if (isRangeDisabled) {
+				rangeField.addClass('field-disabled');
+			}
 			rangeField.createEl('label', { text: 'Range' });
 			const rangeSelect = rangeField.createEl('select');
+			rangeSelect.disabled = isRangeDisabled;
 			const rangeOptions = {
 				session: 'Session',
 				hour: 'Hour',
@@ -1142,6 +1302,22 @@ class EffortCounterSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				});
 			}
+			
+			// Title position toggle
+			const positionField = entryRow.createDiv();
+			positionField.createEl('label', { text: 'Position' });
+			const positionCheckbox = positionField.createEl('input', { type: 'checkbox' });
+			positionCheckbox.checked = entry.titleAfterValue || false;
+			const positionLabel = positionField.createEl('label', { 
+				text: entry.titleAfterValue ? 'After' : 'Before'
+			});
+			positionLabel.style.fontSize = '12px';
+			positionLabel.style.marginLeft = '4px';
+			positionCheckbox.addEventListener('change', async () => {
+				entry.titleAfterValue = positionCheckbox.checked;
+				positionLabel.setText(entry.titleAfterValue ? 'After' : 'Before');
+				await this.plugin.saveSettings();
+			});
 			
 			// Delete button
 			const deleteBtn = entryRow.createEl('button', { 
