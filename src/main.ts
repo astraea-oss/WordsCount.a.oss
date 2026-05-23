@@ -1,5 +1,6 @@
 import {
 	App,
+	MarkdownFileInfo,
 	Plugin,
 	PluginSettingTab,
 	Setting,
@@ -7,6 +8,7 @@ import {
 	Editor,
 	MarkdownView,
   } from "obsidian";
+import { countWordsInText } from "./word-count";
   
   // Simple UUID generator - no external dependencies needed
   function generateUUID(): string {
@@ -86,14 +88,14 @@ import {
   };
   
   export default class EffortCounterPlugin extends Plugin {
-	settings: PluginSettings;
+	settings!: PluginSettings;
 	database: DatabaseSchema = {};
-	currentSession: string;
-	sessionStartTime: number;
+	currentSession!: string;
+	sessionStartTime!: number;
 	memoryWordCount: number = 0;
-	lastFlushTime: number;
-	flushInterval: number;
-	midnightCheckInterval: number;
+	lastFlushTime!: number;
+	flushInterval!: number;
+	midnightCheckInterval!: number;
 	statusBarElements: Map<string, HTMLElement> = new Map();
 	activeIndicator: HTMLElement | null = null;
 	lastFlushSuccess: boolean = true;
@@ -160,8 +162,10 @@ import {
 	  this.registerEvent(
 		this.app.workspace.on(
 		  "editor-change",
-		  (editor: Editor, view: MarkdownView) => {
-			this.handleEditorChange(editor, view);
+		  (editor: Editor, view: MarkdownView | MarkdownFileInfo) => {
+			if (view instanceof MarkdownView) {
+			  this.handleEditorChange(editor, view);
+			}
 		  }
 		)
 	  );
@@ -547,11 +551,7 @@ import {
 	}
   
 	countWords(text: string): number {
-	  if (!text || text.trim().length === 0) return 0;
-	  return text
-		.trim()
-		.split(/\s+/)
-		.filter((word) => word.length > 0).length;
+	  return countWordsInText(text);
 	}
   
 	async loadDatabase() {

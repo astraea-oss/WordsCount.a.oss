@@ -1,9 +1,9 @@
 {
     "id": "WordsCount.a.oss",
     "name": "WordsCount",
-    "version": "0.39",
+    "version": "0.39.0",
     "minAppVersion": "1.5.0",
-    "description": "a Plugin that tracks effort when writing",
+    "description": "Tracks writing effort and word-count progress in Obsidian.",
     "author": "Astraea.oss",
     "authorUrl": "https://github.com/astraea-oss",
     "isDesktopOnly": false

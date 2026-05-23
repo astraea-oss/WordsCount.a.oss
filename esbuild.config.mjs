@@ -1,11 +1,14 @@
 import esbuild from "esbuild";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
 const isWatch = process.argv.includes("--watch");
+const projectDir = dirname(fileURLToPath(import.meta.url));
 
 const ctx = await esbuild.context({
-  entryPoints: ["src/main.ts"],
+  entryPoints: [join(projectDir, "src/main.ts")],
   bundle: true,
-  outfile: "src/main.js", // output goes to src/
+  outfile: join(projectDir, "src/main.js"),
   platform: "browser",
   target: "es2020",
   format: "cjs",
@@ -15,9 +18,9 @@ const ctx = await esbuild.context({
 
 if (isWatch) {
   await ctx.watch();
-  console.log("👀 Watching for changes...");
+  console.log("Watching for changes...");
 } else {
   await ctx.rebuild();
   await ctx.dispose();
-  console.log("🚀 Build complete");
+  console.log("Build complete");
 }
