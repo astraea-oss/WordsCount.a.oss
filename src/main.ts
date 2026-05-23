@@ -8,6 +8,7 @@ import {
 	Editor,
 	MarkdownView,
   } from "obsidian";
+import { DatabaseSchema, parseDatabaseJson, SessionData } from "./database";
 import { countWordsInText } from "./word-count";
   
   // Simple UUID generator - no external dependencies needed
@@ -62,21 +63,6 @@ import { countWordsInText } from "./word-count";
 	showActiveIndicator: boolean;
   }
   
-  interface SessionData {
-	schemaVersion: number;
-	session: string;
-	start: string;
-	type: string;
-	metrics: {
-	  wordCount: number;
-	  duration: number;
-	};
-  }
-  
-  interface DatabaseSchema {
-	[date: string]: SessionData[];
-  }
-  
   const DEFAULT_SETTINGS: PluginSettings = {
 	statusBarEntries: [],
 	fontSize: 14,
@@ -111,9 +97,8 @@ import { countWordsInText } from "./word-count";
 	  new Map();
 	selectedTextWordCount: number | null = null;
   
-	// Track paste events to ignore pasted content
-	isPasteEvent: boolean = false;
-	pasteTimeout: number | null = null;
+	// Track paste events to ignore pasted content without discarding large typed edits.
+	pasteIgnoreUntil: number = 0;
   
 	async onload() {
 	  // Inject CSS styles
@@ -148,14 +133,13 @@ import { countWordsInText } from "./word-count";
   
 	  // Register paste event handler to detect paste operations
 	  this.registerDomEvent(document, "paste", () => {
-		this.isPasteEvent = true;
-		// Reset after a short delay to catch the editor-change event
-		if (this.pasteTimeout) {
-		  clearTimeout(this.pasteTimeout);
+		this.markPasteEvent();
+	  });
+
+	  this.registerDomEvent(document, "beforeinput", (event: InputEvent) => {
+		if (event.inputType === "insertFromPaste") {
+		  this.markPasteEvent();
 		}
-		this.pasteTimeout = window.setTimeout(() => {
-		  this.isPasteEvent = false;
-		}, 100);
 	  });
   
 	  // Register editor change handler
@@ -239,9 +223,6 @@ import { countWordsInText } from "./word-count";
 	onunload() {
 	  clearInterval(this.flushInterval);
 	  clearInterval(this.midnightCheckInterval);
-	  if (this.pasteTimeout) {
-		clearTimeout(this.pasteTimeout);
-	  }
 	  this.flushToDatabase();
   
 	  // Clean up status bar elements
@@ -434,7 +415,28 @@ import { countWordsInText } from "./word-count";
 			  /* Active indicator */
 			  .effort-counter-indicator {
 				  display: inline-flex !important;
-				  align-items: baseline !important;
+				  align-items: center !important;
+				  justify-content: center !important;
+				  height: 100% !important;
+				  line-height: 1 !important;
+			  }
+			  
+			  .effort-counter-indicator span {
+				  display: inline-flex !important;
+				  align-items: center !important;
+				  justify-content: center !important;
+				  width: 1em !important;
+				  height: 1em !important;
+				  line-height: 1 !important;
+				  transform: translateY(3px) !important;
+			  }
+			  
+			  .effort-counter-indicator-dot {
+				  display: block !important;
+				  width: 0.62em !important;
+				  height: 0.62em !important;
+				  border-radius: 999px !important;
+				  background-color: currentColor !important;
 			  }
 			  
 			  /* Custom tooltip */
@@ -497,7 +499,7 @@ import { countWordsInText } from "./word-count";
 	  const lastWordCount = this.countWords(lastContent);
   
 	  // Check if this is a paste event - if so, ignore the word count change
-	  if (this.isPasteEvent) {
+	  if (this.isRecentPasteEvent()) {
 		// Update the stored content but don't count the words
 		this.lastContentMap.set(filePath, content);
 		this.invalidateNoteCache(filePath);
@@ -505,16 +507,7 @@ import { countWordsInText } from "./word-count";
 		return;
 	  }
   
-	  // Additional heuristic: if word count jumps by more than 10 words in a
-	  // single change, it's likely a paste (typing rarely adds 10+ words at once)
 	  const diff = wordCount - lastWordCount;
-	  if (diff > 10) {
-		// Likely a paste, ignore
-		this.lastContentMap.set(filePath, content);
-		this.invalidateNoteCache(filePath);
-		this.invalidateVaultCache();
-		return;
-	  }
   
 	  // Only count positive diffs (typing, not deleting)
 	  if (wordCount > lastWordCount) {
@@ -529,6 +522,14 @@ import { countWordsInText } from "./word-count";
 	  // Invalidate caches for note and vault calculations
 	  this.invalidateNoteCache(filePath);
 	  this.invalidateVaultCache();
+	}
+
+	markPasteEvent() {
+	  this.pasteIgnoreUntil = Date.now() + 1000;
+	}
+
+	isRecentPasteEvent(): boolean {
+	  return Date.now() <= this.pasteIgnoreUntil;
 	}
   
 	handleSelectionChange(editor: Editor, view: MarkdownView) {
@@ -561,7 +562,7 @@ import { countWordsInText } from "./word-count";
   
 		if (await adapter.exists(path)) {
 		  const data = await adapter.read(path);
-		  this.database = JSON.parse(data);
+		  this.database = parseDatabaseJson(data);
 		} else {
 		  this.database = {};
 		}
@@ -691,7 +692,7 @@ import { countWordsInText } from "./word-count";
   
 	  this.activeIndicator.empty();
 	  const indicatorSpan = this.activeIndicator.createSpan();
-	  indicatorSpan.textContent = "●";
+	  indicatorSpan.createDiv("effort-counter-indicator-dot");
 	  indicatorSpan.style.color = color;
 	  indicatorSpan.style.fontSize = `${this.settings.indicatorFontSize}px`;
   
@@ -1241,6 +1242,35 @@ import { countWordsInText } from "./word-count";
 	  super(app, plugin);
 	  this.plugin = plugin;
 	}
+
+	parsePixelSize(value: string, fallback: number, min: number, max: number): number | null {
+	  const parsed = Number(value);
+	  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+		new Notice(`Enter a whole number from ${min} to ${max}`);
+		return null;
+	  }
+
+	  return parsed || fallback;
+	}
+
+	isValidCssColor(value: string): boolean {
+	  return value === "transparent" || CSS.supports("color", value);
+	}
+
+	async updateColorSetting(
+	  value: string,
+	  fallback: string,
+	  assign: (value: string) => void
+	) {
+	  const nextValue = value.trim() || fallback;
+	  if (!this.isValidCssColor(nextValue)) {
+		new Notice("Enter a valid CSS color, such as #dcddde or transparent");
+		return;
+	  }
+
+	  assign(nextValue);
+	  await this.plugin.saveSettings();
+	}
   
 	display(): void {
 	  const { containerEl } = this;
@@ -1295,7 +1325,7 @@ import { countWordsInText } from "./word-count";
 			  if (file) {
 				const text = await file.text();
 				try {
-				  const data = JSON.parse(text);
+				  const data = parseDatabaseJson(text);
 				  this.plugin.database = data;
 				  const path = `${this.plugin.manifest.dir}/database.json`;
 				  await this.app.vault.adapter.write(
@@ -1323,7 +1353,10 @@ import { countWordsInText } from "./word-count";
 			.setPlaceholder("14")
 			.setValue(String(this.plugin.settings.fontSize))
 			.onChange(async (value) => {
-			  this.plugin.settings.fontSize = parseInt(value) || 14;
+			  const size = this.parsePixelSize(value, 14, 8, 48);
+			  if (size === null) return;
+
+			  this.plugin.settings.fontSize = size;
 			  await this.plugin.saveSettings();
 			})
 		);
@@ -1336,7 +1369,10 @@ import { countWordsInText } from "./word-count";
 			.setPlaceholder("14")
 			.setValue(String(this.plugin.settings.dataFontSize))
 			.onChange(async (value) => {
-			  this.plugin.settings.dataFontSize = parseInt(value) || 14;
+			  const size = this.parsePixelSize(value, 14, 8, 64);
+			  if (size === null) return;
+
+			  this.plugin.settings.dataFontSize = size;
 			  await this.plugin.saveSettings();
 			})
 		);
@@ -1349,8 +1385,9 @@ import { countWordsInText } from "./word-count";
 			.setPlaceholder("#dcddde")
 			.setValue(this.plugin.settings.fontColor)
 			.onChange(async (value) => {
-			  this.plugin.settings.fontColor = value;
-			  await this.plugin.saveSettings();
+			  await this.updateColorSetting(value, DEFAULT_SETTINGS.fontColor, (nextValue) => {
+				this.plugin.settings.fontColor = nextValue;
+			  });
 			})
 		);
   
@@ -1362,8 +1399,13 @@ import { countWordsInText } from "./word-count";
 			.setPlaceholder("transparent")
 			.setValue(this.plugin.settings.backgroundColor)
 			.onChange(async (value) => {
-			  this.plugin.settings.backgroundColor = value;
-			  await this.plugin.saveSettings();
+			  await this.updateColorSetting(
+				value,
+				DEFAULT_SETTINGS.backgroundColor,
+				(nextValue) => {
+				  this.plugin.settings.backgroundColor = nextValue;
+				}
+			  );
 			})
 		);
   
@@ -1389,7 +1431,10 @@ import { countWordsInText } from "./word-count";
 			  .setPlaceholder("10")
 			  .setValue(String(this.plugin.settings.indicatorFontSize))
 			  .onChange(async (value) => {
-				this.plugin.settings.indicatorFontSize = parseInt(value) || 10;
+				const size = this.parsePixelSize(value, 10, 4, 32);
+				if (size === null) return;
+
+				this.plugin.settings.indicatorFontSize = size;
 				await this.plugin.saveSettings();
 			  })
 		  );
