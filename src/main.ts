@@ -202,8 +202,12 @@ export default class EffortCounterPlugin extends Plugin {
     this.applySettings();
   }
 
-  async initializeDatabase(): Promise<void> {
-    await this.databaseStore.initialize();
+  async initializeDatabase(): Promise<boolean> {
+    const existed = await this.databaseStore.exists();
+    if (!existed) {
+      await this.databaseStore.initialize();
+    }
+    return !existed;
   }
 
   exportDatabaseJson(): string {

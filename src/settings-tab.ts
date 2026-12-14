@@ -68,8 +68,10 @@ export class EffortCounterSettingTab extends PluginSettingTab {
       .addButton((button) =>
         button.setButtonText("Check Database").onClick(async () => {
           try {
-            await this.plugin.initializeDatabase();
-            new Notice("Database created successfully");
+            const created = await this.plugin.initializeDatabase();
+            new Notice(
+              created ? "Database created successfully" : "Database already exists"
+            );
           } catch {
             new Notice("Failed to create database");
           }
