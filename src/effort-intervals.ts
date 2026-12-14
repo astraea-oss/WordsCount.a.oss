@@ -186,6 +186,14 @@ export function collectEffortSessions<Session extends EffortSessionLike>(
   clock: Clock
 ): Session[] {
   const { startDate, endDate } = effortRangeBounds(range, clock);
+  return collectEffortSessionsBetween(database, startDate, endDate);
+}
+
+export function collectEffortSessionsBetween<Session extends EffortSessionLike>(
+  database: Record<string, Session[]>,
+  startDate: Date,
+  endDate: Date
+): Session[] {
   const sessions: Session[] = [];
 
   for (const bucket of Object.values(database)) {
