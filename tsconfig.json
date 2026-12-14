@@ -8,7 +8,8 @@
       "esModuleInterop": true,
       "skipLibCheck": true,
       "forceConsistentCasingInFileNames": true,
-      "types": ["obsidian"]
+      "allowImportingTsExtensions": true,
+      "types": ["obsidian", "node"]
     },
-    "include": ["src"]
+    "include": ["src", "tests"]
   }
