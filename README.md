@@ -49,6 +49,7 @@ for example `.obsidian/plugins/wordscount/`:
 
 - `src/main.js`
 - `src/manifest.json`
+- `src/styles.css`
 
 Reload Obsidian or enable the plugin from Community plugins.
 
