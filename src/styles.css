@@ -1,0 +1,183 @@
+/* Effort Counter Plugin Styles */
+
+.status-bar-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.status-bar-entry {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  padding: 1rem;
+  background-color: var(--background-secondary);
+}
+
+.status-bar-entry .setting-item {
+  border-top: none;
+  padding: 0.5rem 0;
+}
+
+.status-bar-entry .setting-item-info {
+  display: none;
+}
+
+.status-bar-entry .setting-item-control {
+  flex: 1;
+}
+
+.status-bar-entry-row {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr 1fr 1fr auto auto;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.75rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background-color: var(--background-secondary);
+  margin-bottom: 0.5rem;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.status-bar-entry-row.dragging {
+  opacity: 0.5;
+  transform: scale(1.02);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.status-bar-entry-row.drag-over {
+  border-color: var(--interactive-accent);
+  border-style: dashed;
+}
+
+.status-bar-entry-row label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+  display: block;
+}
+
+.status-bar-entry-row .field-disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.status-bar-entry-row .drag-handle {
+  cursor: grab;
+  opacity: 0.5;
+  font-size: 16px;
+  user-select: none;
+  padding: 4px;
+}
+
+.status-bar-entry-row .drag-handle:hover {
+  opacity: 1;
+}
+
+.status-bar-entry-row .drag-handle:active {
+  cursor: grabbing;
+}
+
+.status-bar-entry-row input[type="text"],
+.status-bar-entry-row select {
+  width: 100%;
+}
+
+.status-bar-entry-row .delete-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.status-bar-entry hr {
+  margin-top: 1rem;
+  border: none;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+/* Status bar item styling - align all text to same baseline */
+.effort-counter-status-item {
+  display: inline-flex !important;
+  align-items: baseline !important;
+  white-space: pre !important;
+}
+
+.effort-counter-status-item span {
+  display: inline !important;
+  vertical-align: baseline !important;
+  white-space: pre !important;
+}
+
+/* Active indicator */
+.effort-counter-indicator {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 100% !important;
+  line-height: 1 !important;
+}
+
+.effort-counter-indicator span {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 1em !important;
+  height: 1em !important;
+  line-height: 1 !important;
+  transform: translateY(3px) !important;
+}
+
+.effort-counter-indicator-dot {
+  display: block !important;
+  width: 0.62em !important;
+  height: 0.62em !important;
+  border-radius: 999px !important;
+  background-color: currentColor !important;
+}
+
+/* Custom tooltip */
+.effort-counter-tooltip {
+  position: fixed;
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
+  z-index: 1000;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.effort-counter-tooltip.show {
+  opacity: 1;
+}
+
+.effort-counter-tooltip::after {
+  content: '';
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 6px solid var(--background-secondary);
+}
+
+.effort-counter-tooltip::before {
+  content: '';
+  position: absolute;
+  bottom: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-top: 7px solid var(--background-modifier-border);
+}

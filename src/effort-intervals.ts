@@ -45,6 +45,10 @@ export function startOfLocalDay(date: Date): Date {
   return start;
 }
 
+export function isDifferentLocalDay(a: Date, b: Date): boolean {
+  return localDateKey(a) !== localDateKey(b);
+}
+
 export function startOfLocalWeek(date: Date): Date {
   const start = startOfLocalDay(date);
   start.setDate(start.getDate() - start.getDay());
